@@ -296,16 +296,31 @@ http_download_curl() {
     return 0
   fi
 
-  if [ -z "$header" ]; then
-    code=$(curl -w '%{http_code}' -sL -o "$local_file" "$source_url")
-  else
-    code=$(curl -w '%{http_code}' -sL -H "$header" -o "$local_file" "$source_url")
-  fi
-  if [ "$code" != "200" ]; then
-    log_err "http_download_curl received HTTP status $code"
-    return 1
-  fi
-  return 0
+  # Retry transient failures a few times before giving up: GitHub
+  # occasionally answers with a 5xx status (e.g. 504) or drops the
+  # connection, and a single failed attempt fails the whole installation.
+  attempt=0
+  while [ $attempt -lt 3 ]; do
+    attempt=$((attempt + 1))
+    if [ -z "$header" ]; then
+      code=$(curl -w '%{http_code}' -sL -o "$local_file" "$source_url") || code=000
+    else
+      code=$(curl -w '%{http_code}' -sL -H "$header" -o "$local_file" "$source_url") || code=000
+    fi
+    if [ "$code" = "200" ]; then
+      return 0
+    fi
+    case "$code" in
+      000 | 500 | 502 | 503 | 504) ;;
+      *) break ;;
+    esac
+    if [ $attempt -lt 3 ]; then
+      log_debug "http_download_curl received HTTP status $code, retrying"
+      sleep $((attempt * 2))
+    fi
+  done
+  log_err "http_download_curl received HTTP status $code"
+  return 1
 }
 http_download_wget() {
   local_file=$1
